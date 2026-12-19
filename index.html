@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Neon Snake</title>
+<!-- YouTube Playables SDK: must load before any game code -->
+<script src="https://www.youtube.com/game_api/v1"></script>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;height:100%;background:#050914;color:#fff;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  #wrap{height:100%;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:10px;padding:10px}
+  #hud{width:min(94vw,520px);display:flex;align-items:center;gap:8px}
+  #title{font-weight:900;letter-spacing:1px;font-size:20px;color:#a6ff4d;flex:1}
+  .stat{background:#0d1830;border:1px solid #1e3464;border-radius:10px;
+    padding:4px 10px;font-weight:700;font-size:15px;white-space:nowrap}
+  .stat span{color:#8fb7ff;font-weight:600;font-size:12px;display:block;line-height:1}
+  button{cursor:pointer;border:1px solid #1e3464;background:#0d1830;color:#fff;
+    border-radius:10px;font-weight:700}
+  .iconBtn{width:40px;height:40px;font-size:18px}
+  #boardBox{position:relative;width:min(94vw,520px,calc(100vh - 230px));
+    aspect-ratio:1/1;min-width:260px}
+  canvas{width:100%;height:100%;display:block;border-radius:14px;
+    border:2px solid #1e3464;background:#0a1428;touch-action:none}
+  #overlay{position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:12px;text-align:center;
+    background:rgba(4,6,16,.62);border-radius:14px;padding:16px}
+  #overlay.hidden{display:none}
+  #ovTitle{font-size:34px;font-weight:900;letter-spacing:1px;color:#a6ff4d;margin:0}
+  #ovText{margin:0;color:#cfe2ff;font-size:16px;max-width:340px}
+  .bigBtn{background:#37d67a;color:#04140a;border:none;border-radius:12px;
+    padding:14px 34px;font-size:19px;font-weight:900}
+  .altBtn{background:#0d1830;color:#ffd34d;border:1px solid #6b5510;
+    border-radius:12px;padding:12px 22px;font-size:16px}
+  #pad{display:grid;grid-template-columns:repeat(3,62px);grid-template-rows:repeat(2,52px);
+    gap:6px;justify-content:center}
+  #pad button{font-size:22px;border-radius:12px;touch-action:none;user-select:none}
+  #pad .up{grid-column:2}#pad .left{grid-column:1;grid-row:2}
+  #pad .down{grid-column:2;grid-row:2}#pad .right{grid-column:3;grid-row:2}
+  #msg{min-height:20px;color:#8fb7ff;font-size:14px;font-weight:600;text-align:center}
+  @media (max-height:560px){#pad{display:none}#boardBox{width:min(94vw,calc(100vh - 130px))}}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div id="title">NEON SNAKE</div>
+    <div class="stat"><span>SCORE</span><div id="score">0</div></div>
+    <div class="stat"><span>BEST</span><div id="best">0</div></div>
+    <button class="iconBtn" id="pauseBtn" aria-label="Pause">⏸</button>
+    <button class="iconBtn" id="muteBtn" aria-label="Mute">🔊</button>
+  </div>
+  <div id="boardBox">
+    <canvas id="game" width="420" height="420"></canvas>
+    <div id="overlay">
+      <h1 id="ovTitle">NEON SNAKE</h1>
+      <p id="ovText">Eat the glowing food, grow longer, and don't hit the wall or your own tail.</p>
+      <button class="bigBtn" id="playBtn">▶ Play</button>
+      <button class="altBtn" id="reviveBtn" style="display:none">▶ Watch ad to revive</button>
+    </div>
+  </div>
+  <div id="msg">Arrow keys, WASD, swipe, or buttons</div>
+  <div id="pad">
+    <button class="up" data-dir="0,-1" aria-label="Up">▲</button>
+    <button class="left" data-dir="-1,0" aria-label="Left">◀</button>
+    <button class="down" data-dir="0,1" aria-label="Down">▼</button>
+    <button class="right" data-dir="1,0" aria-label="Right">▶</button>
+  </div>
+</div>
+<script>
+(function(){
+"use strict";
+var SDK = (typeof ytgame !== "undefined") ? ytgame : null;
+var IN_PLAYABLES = !!(SDK && SDK.IN_PLAYABLES_ENV);
+function sdkCall(fn){ try{ if(SDK) return fn(); }catch(e){} }
+
+var canvas=document.getElementById("game"), ctx=canvas.getContext("2d");
+var scoreEl=document.getElementById("score"), bestEl=document.getElementById("best");
+var overlay=document.getElementById("overlay"), ovTitle=document.getElementById("ovTitle");
+var ovText=document.getElementById("ovText"), playBtn=document.getElementById("playBtn");
+var reviveBtn=document.getElementById("reviveBtn"), msgEl=document.getElementById("msg");
+var pauseBtn=document.getElementById("pauseBtn"), muteBtn=document.getElementById("muteBtn");
+
+var N=21, CELL=20;
+var snake, dir, nextDir, food, score=0, best=0, state="menu"; // menu|playing|paused|over
+var acc=0, lastTs=0, rafId=null, muted=false, ytAudio=true, saveLoaded=false, revived=false;
+
+// ---------- sound (tiny beeps, no audio files) ----------
+var audioCtx=null;
+function beep(freq,dur){
+  if(muted||!ytAudio) return;
+  try{
+    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    if(audioCtx.state==="suspended") audioCtx.resume();
+    var o=audioCtx.createOscillator(), g=audioCtx.createGain();
+    o.type="square"; o.frequency.value=freq;
+    g.gain.setValueAtTime(0.05,audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+dur);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime+dur);
+  }catch(e){}
+}
+
+// ---------- save / load (SDK inside Playables, local fallback outside) ----------
+function saveBest(){
+  if(IN_PLAYABLES){
+    if(!saveLoaded) return;
+    sdkCall(function(){ SDK.game.saveData(JSON.stringify({best:best})); });
+  }else{
+    try{ localStorage.setItem("neonSnakeBest",String(best)); }catch(e){}
+  }
+}
+function loadBest(done){
+  if(IN_PLAYABLES){
+    var p=sdkCall(function(){ return SDK.game.loadData(); });
+    if(p&&p.then){
+      p.then(function(data){
+        try{ var d=JSON.parse(data||"{}"); if(typeof d.best==="number") best=d.best; }catch(e){}
+        saveLoaded=true; bestEl.textContent=best; done();
+      }).catch(function(){ saveLoaded=true; done(); });
+      return;
+    }
+    saveLoaded=true; done();
+  }else{
+    try{ best=parseInt(localStorage.getItem("neonSnakeBest")||"0",10)||0; }catch(e){}
+    bestEl.textContent=best; saveLoaded=true; done();
+  }
+}
+
+// ---------- game logic (from PlayHub Neon Snake) ----------
+function placeFood(){
+  var p,tries=0;
+  do{ p={x:Math.floor(Math.random()*N),y:Math.floor(Math.random()*N)}; tries++; }
+  while(snake.some(function(s){return s.x===p.x&&s.y===p.y;})&&tries<300);
+  food=p;
+}
+function reset(){
+  snake=[{x:10,y:10},{x:9,y:10},{x:8,y:10}];
+  dir={x:1,y:0}; nextDir={x:1,y:0};
+  score=0; acc=0; revived=false;
+  scoreEl.textContent="0";
+  placeFood();
+}
+function step(){
+  dir={x:nextDir.x,y:nextDir.y};
+  var head={x:snake[0].x+dir.x,y:snake[0].y+dir.y};
+  var eating=(head.x===food.x&&head.y===food.y);
+  var body=eating?snake:snake.slice(0,-1);
+  if(head.x<0||head.y<0||head.x>=N||head.y>=N||
+     body.some(function(s){return s.x===head.x&&s.y===head.y;})){
+    gameOver(); return;
+  }
+  snake.unshift(head);
+  if(eating){
+    score+=10; scoreEl.textContent=score;
+    msgEl.textContent="+10! Keep growing!";
+    beep(880,0.08);
+    placeFood();
+  }else{
+    snake.pop();
+  }
+}
+function draw(){
+  ctx.fillStyle="#0a1428"; ctx.fillRect(0,0,420,420);
+  ctx.strokeStyle="rgba(60,90,160,.18)"; ctx.lineWidth=1;
+  for(var i=0;i<=N;i++){
+    ctx.beginPath(); ctx.moveTo(i*CELL,0); ctx.lineTo(i*CELL,420); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0,i*CELL); ctx.lineTo(420,i*CELL); ctx.stroke();
+  }
+  ctx.fillStyle="#ff3d8a"; ctx.shadowColor="#ff3d8a"; ctx.shadowBlur=14;
+  ctx.beginPath(); ctx.arc(food.x*CELL+10,food.y*CELL+10,7,0,Math.PI*2); ctx.fill();
+  ctx.shadowBlur=0;
+  snake.forEach(function(s,i){
+    ctx.fillStyle=i===0?"#a6ff4d":"#37d67a";
+    ctx.fillRect(s.x*CELL+2,s.y*CELL+2,CELL-4,CELL-4);
+  });
+  // eyes follow direction
+  var hx=snake[0].x*CELL, hy=snake[0].y*CELL;
+  ctx.fillStyle="#111";
+  var ex=dir.x!==0? (dir.x>0?13:4) : 6, ey=dir.y!==0? (dir.y>0?13:4) : 6;
+  var ex2=dir.x!==0? ex : 12, ey2=dir.y!==0? ey : 12;
+  ctx.fillRect(hx+ex,hy+ey,3,3); ctx.fillRect(hx+ex2,hy+ey2,3,3);
+}
+function loop(ts){
+  rafId=requestAnimationFrame(loop);
+  if(!lastTs) lastTs=ts;
+  var dt=Math.min(0.1,(ts-lastTs)/1000); lastTs=ts;
+  if(state==="playing"){
+    acc+=dt;
+    var interval=Math.max(0.085,0.16-score/5000);
+    while(acc>interval&&state==="playing"){ acc-=interval; step(); }
+  }
+  draw();
+}
+
+// ---------- state changes ----------
+function showOverlay(title,text,playLabel,showRevive){
+  ovTitle.textContent=title; ovText.textContent=text;
+  playBtn.textContent=playLabel;
+  reviveBtn.style.display=showRevive?"":"none";
+  overlay.classList.remove("hidden");
+}
+function startGame(){
+  reset();
+  state="playing";
+  overlay.classList.add("hidden");
+  pauseBtn.textContent="⏸";
+  msgEl.textContent="Eat the pink food to grow!";
+}
+function gameOver(){
+  state="over";
+  beep(160,0.35);
+  if(score>best){ best=score; bestEl.textContent=best; saveBest(); }
+  showOverlay("GAME OVER","Score: "+score+"   •   Best: "+best,"▶ Play again",!revived&&IN_PLAYABLES);
+  msgEl.textContent="Game over!";
+}
+function setPaused(p){
+  if(state==="playing"&&p){
+    state="paused"; pauseBtn.textContent="▶";
+    showOverlay("PAUSED","Take a breath.","▶ Resume",false);
+  }else if(state==="paused"&&!p){
+    state="playing"; pauseBtn.textContent="⏸";
+    overlay.classList.add("hidden"); lastTs=0;
+  }
+}
+function setDir(dx,dy){
+  if(state!=="playing") return;
+  if(dir.x===-dx&&dir.y===-dy) return; // no reversing into yourself
+  if(nextDir.x===-dx&&nextDir.y===-dy) return;
+  nextDir={x:dx,y:dy};
+}
+
+// ---------- ads (YouTube places the ads; we only request at natural breaks) ----------
+function requestInterstitial(){
+  if(!IN_PLAYABLES) return Promise.resolve();
+  var p=sdkCall(function(){ return SDK.ads.requestInterstitialAd(); });
+  return (p&&p.catch)?p.catch(function(){}):Promise.resolve();
+}
+playBtn.addEventListener("click",function(){
+  if(state==="paused"){ setPaused(false); return; }
+  if(state==="over"){
+    // natural break between rounds
+    requestInterstitial().then(startGame);
+  }else{
+    startGame();
+  }
+});
+reviveBtn.addEventListener("click",function(){
+  if(!IN_PLAYABLES) return;
+  var p=sdkCall(function(){ return SDK.ads.requestRewardedAd("neon-snake-revive"); });
+  if(p&&p.then){
+    p.then(function(earned){
+      if(earned){
+        revived=true;
+        // revive: keep score/length, restart from centre heading right
+        var len=snake.length;
+        snake=[]; for(var i=0;i<len;i++) snake.push({x:10-i>0?10-i:0,y:10});
+        dir={x:1,y:0}; nextDir={x:1,y:0};
+        state="playing"; overlay.classList.add("hidden");
+        msgEl.textContent="Revived! Keep going!";
+      }
+    }).catch(function(){});
+  }
+});
+pauseBtn.addEventListener("click",function(){
+  if(state==="playing") setPaused(true);
+  else if(state==="paused") setPaused(false);
+});
+muteBtn.addEventListener("click",function(){
+  muted=!muted;
+  muteBtn.textContent=muted?"🔇":"🔊";
+});
+
+// ---------- controls ----------
+var KEYS={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0],
+  w:[0,-1],s:[0,1],a:[-1,0],d:[1,0],W:[0,-1],S:[0,1],A:[-1,0],D:[1,0]};
+document.addEventListener("keydown",function(e){
+  if(KEYS[e.key]){ e.preventDefault(); setDir(KEYS[e.key][0],KEYS[e.key][1]); }
+  else if(e.key===" "||e.key==="Enter"){
+    e.preventDefault();
+    if(state==="menu"||state==="over") playBtn.click();
+    else if(state==="paused") setPaused(false);
+  }
+  else if(e.key==="p"||e.key==="P"||e.key==="Escape"){
+    if(state==="playing") setPaused(true);
+    else if(state==="paused") setPaused(false);
+  }
+});
+document.querySelectorAll("#pad button").forEach(function(b){
+  b.addEventListener("pointerdown",function(e){
+    e.preventDefault();
+    var d=b.getAttribute("data-dir").split(",");
+    setDir(parseInt(d[0],10),parseInt(d[1],10));
+  });
+});
+var sx=0,sy=0;
+canvas.addEventListener("pointerdown",function(e){ sx=e.clientX; sy=e.clientY; });
+canvas.addEventListener("pointerup",function(e){
+  var dx=e.clientX-sx, dy=e.clientY-sy;
+  if(Math.abs(dx)<14&&Math.abs(dy)<14) return;
+  if(Math.abs(dx)>Math.abs(dy)) setDir(dx>0?1:-1,0);
+  else setDir(0,dy>0?1:-1);
+});
+
+// ---------- Playables SDK wiring ----------
+sdkCall(function(){ SDK.game.firstFrameReady(); });
+sdkCall(function(){
+  ytAudio=SDK.system.isAudioEnabled();
+  SDK.system.onAudioEnabledChange(function(on){ ytAudio=!!on; });
+});
+sdkCall(function(){
+  SDK.system.onPause(function(){
+    if(state==="playing") setPaused(true);
+    if(rafId) cancelAnimationFrame(rafId);
+    rafId=null; lastTs=0;
+  });
+  SDK.system.onResume(function(){
+    if(!rafId) rafId=requestAnimationFrame(loop);
+  });
+});
+
+reset();
+draw();
+loadBest(function(){
+  rafId=requestAnimationFrame(loop);
+  sdkCall(function(){ SDK.game.gameReady(); });
+});
+})();
+</script>
+</body>
+</html>
